@@ -19,6 +19,11 @@ CREATE TABLE IF NOT EXISTS trades (
     gross_pct REAL, net_pct REAL, max_pct REAL, min_pct REAL,
     score REAL, reasons TEXT
 );
+CREATE TABLE IF NOT EXISTS shadow (            -- 비교 기록: 실제 매매가 아닌 '이렇게 했다면'
+    day TEXT, variant TEXT,        -- early(기존 순위 방식) / exit1030(10:30 시간 청산) ...
+    code TEXT, name TEXT, entry REAL, exit_price REAL, exit_reason TEXT, net_pct REAL,
+    PRIMARY KEY(day, variant)
+);
 CREATE TABLE IF NOT EXISTS watch (
     day TEXT, code TEXT, name TEXT,
     exp_price REAL, exp_flu REAL, open_price REAL, close_price REAL, high_price REAL,
@@ -47,6 +52,21 @@ class Store:
              round(pos.pct(pos.max_price), 3), round(pos.pct(pos.min_price), 3), score, reasons),
         )
         self.db.commit()
+
+    def add_shadow(self, day: str, variant: str, pos, cost_pct: float):
+        self.db.execute("INSERT OR REPLACE INTO shadow(day,variant,code,name,entry,exit_price,exit_reason,net_pct) "
+                        "VALUES(?,?,?,?,?,?,?,?)",
+                        (day, variant, pos.code, pos.name, pos.entry, pos.exit_price, pos.exit_reason,
+                         round(pos.pct(pos.exit_price) - cost_pct, 3)))
+        self.db.commit()
+
+    def shadows(self, variant: str | None = None) -> list[dict]:
+        q, a = "SELECT * FROM shadow", ()
+        if variant:
+            q, a = q + " WHERE variant=?", (variant,)
+        cur = self.db.execute(q + " ORDER BY day", a)
+        cols = [c[0] for c in cur.description]
+        return [dict(zip(cols, r)) for r in cur.fetchall()]
 
     def add_watch(self, day: str, w):
         self.db.execute("INSERT OR REPLACE INTO watch(day,code,name,exp_price,exp_flu) VALUES(?,?,?,?,?)",
@@ -82,6 +102,10 @@ class Store:
         cur = self.db.execute("SELECT * FROM trades ORDER BY day, id")
         cols = [c[0] for c in cur.description]
         return [dict(zip(cols, r)) for r in cur.fetchall()]
+
+    def day_status(self, day: str) -> str | None:
+        r = self.db.execute("SELECT status FROM days WHERE day=?", (day,)).fetchone()
+        return r[0] if r else None
 
     def day_counts(self) -> dict:
         return dict(self.db.execute("SELECT status, COUNT(*) FROM days GROUP BY status").fetchall())

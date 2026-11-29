@@ -268,3 +268,41 @@ def test_strategy_always_picks_one():
     # 시총 500억 미만·동전주 제외
     best, _ = choose([S("tiny", 5, mcap=1e10, early=9e9), S("ok", 4, early=1e9)])
     assert best.code == "ok"
+
+
+def test_rank_modes_total_vs_early():
+    from danta.strategy import Snap, choose
+    def S(code, early, bars, flu=5, price=10000):
+        prev = price / (1 + flu / 100)
+        return Snap(code, code, price, prev, price * 0.98, price * 0.99, early, early * 2, 1e11, price, price,
+                    value_bars=bars)
+    snaps = [S("a", early=3e9, bars=4e9), S("b", early=1e9, bars=9e9)]   # b는 09:00 첫 봉 대금이 큼
+    assert choose(snaps, rank="total")[0].code == "b"
+    assert choose(snaps, rank="early")[0].code == "a"
+    assert choose(snaps)[0].code == "b"                                 # 기본은 total
+
+
+def test_replay_time_exit_and_stop():
+    from danta.tracker import Position, replay
+    def bar(t, o, h, l, c):
+        return {"cntr_tm": f"20261130{t}00", "open_pric": o, "high_pric": h, "low_pric": l, "cur_prc": c}
+    bars = [bar("0905", 100, 101, 99, 100), bar("0906", 100, 102, 99.5, 101), bar("1030", 101.5, 102, 101, 101.8),
+            bar("1100", 101, 101, 96, 97)]
+    p = replay(Position("x", "x", 100, 97, 106, "20261130090510"), bars, "1030")
+    assert p.exit_reason == "시간 청산" and p.exit_price == 101.5
+    q = replay(Position("x", "x", 100, 97, 106, "20261130090510"), bars, "1520")
+    assert q.exit_reason == "손절" and q.exit_price == 97
+
+
+def test_shadow_store_and_report():
+    from danta.stats import Store
+    from danta.tracker import Position
+    from danta import messages as M
+    from danta.config import Config
+    s = Store(":memory:")
+    p = Position("x", "테스트", 100, 97, 106, "20261130090510")
+    p.exit_price, p.exit_reason = 101.5, "시간 청산"
+    s.add_shadow("20261130", "exit1030", p, 0.35)
+    view = M.ShadowView([("exit1030", p)], s, Config())
+    text = "\n".join(view.lines())
+    assert "10:30에 무조건 팔았다면" in text and "+1.15%" in text

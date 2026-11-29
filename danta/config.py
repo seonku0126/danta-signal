@@ -76,6 +76,10 @@ class Config:
     scan_poll_sec: float = 2.0       # 아침 스캔 간격(초) — 한 번 도는 데 2~4초 더 걸림
     confirm_polls: int = 3           # 같은 1등이 3번 연속이면 확정 (약 10~15초)
     track_bar_delay_sec: int = 5     # 진입 후 1분에 한 번, 매 분 시작 5초 뒤 1분봉 확인
+    rank_mode: str = field(default_factory=lambda: _env("RANK_MODE", "total"))   # total(기본) / early(기존 방식)
+    latest_start: time = field(default_factory=lambda: _t(_env("LATEST_START", "09:06")))  # 이보다 늦게 시작한 아침 작업은 중복으로 보고 종료
+    shadow_exit_time: str = "1030"   # 비교 기록: 이 시각에 무조건 팔았다면
+    full_archive_n: int = 40         # 장 마감 후 하루 전체 1분봉을 저장할 후보 수
     morning_cutoff: time = field(default_factory=lambda: _t(_env("MORNING_CUTOFF", "14:20")))
 
     # ── 폴링 주기 (초) ────────────────────────────────

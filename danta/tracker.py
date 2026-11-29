@@ -83,3 +83,22 @@ def _close(pos: Position, price: float, reason: str, tm: str):
     pos.exit_price = float(price)
     pos.exit_reason = reason
     pos.exit_tm = tm
+
+
+def replay(pos: Position, bars: list[dict], end_hhmm: str = "1520") -> Position:
+    """하루치 1분봉(tracker 형식)으로 사후 재현: end_hhmm 이전 완성봉으로 손절/목표를 판정하고,
+    그때까지 안 끝났으면 end_hhmm 봉 시가(없으면 마지막 종가)로 청산. 비교 기록(그림자)용."""
+    if pos.closed:
+        return pos
+    before = [b for b in bars if str(b.get("cntr_tm"))[8:12] < end_hhmm]
+    after = [b for b in bars if str(b.get("cntr_tm"))[8:12] >= end_hhmm]
+    update(pos, before + [{"cntr_tm": "99999999999999"}])      # 끝에 빈 봉을 붙여 마지막 완성봉까지 판정
+    if not pos.closed:
+        if after:
+            px = num(after[0].get("open_pric") or after[0].get("cur_prc"), True)
+            tm = str(after[0].get("cntr_tm"))
+        else:
+            px = num(before[-1].get("cur_prc"), True) if before else pos.entry
+            tm = str(before[-1].get("cntr_tm")) if before else pos.entry_tm
+        _close(pos, px or pos.last_price, "시간 청산", tm)
+    return pos

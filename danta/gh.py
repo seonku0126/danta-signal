@@ -23,10 +23,10 @@ from .features import from_bars
 from .naver import Naver, is_common
 from .premarket import Watch, finalize
 from .scanner import evaluate, pick_best, plan
-from .strategy import choose, snap_from_minutes, to_candidate
+from .strategy import choose, rank_value, snap_from_minutes, to_candidate
 from .stats import Store, summarize, watch_summary
 from .telegram import Telegram
-from .tracker import Position, force_exit, update
+from .tracker import Position, force_exit, replay, update
 
 KST = ZoneInfo("Asia/Seoul")
 DATA = Path(__file__).resolve().parent.parent / "data"
@@ -197,14 +197,31 @@ class Live:
             prev = r["price"] / (1 + r["flu"] / 100) if r["flu"] > -100 else 0
             return snap_from_minutes(r["code"], r["name"], bars, r["price"], prev, r["value"], r["mcap"])
         snaps = [x for x in self.nv.pmap(one, pre) if x]
-        best, tier = choose(snaps, self.cfg.min_price, self.cfg.min_mcap_eok * 1e8)
-        rank = 1 + sorted(snaps, key=lambda x: -x.value_early).index(best) if best else 0
+        self.last_snaps = snaps
+        mode = self.cfg.rank_mode
+        best, tier = choose(snaps, self.cfg.min_price, self.cfg.min_mcap_eok * 1e8, rank=mode)
+        rank = 1 + sorted(snaps, key=lambda x: -rank_value(x, mode)).index(best) if best else 0
         return best, tier, len(snaps), rank
+
+    def wait_bar(self, hhmm: str, max_sec: float = 15):
+        """네이버가 hhmm 분봉을 내줄 때까지 잠깐 기다림 (11-27: 09:05:04에 09:04 봉이 아직 없었음)."""
+        t0 = _time.time()
+        while _time.time() - t0 < max_sec:
+            try:
+                bars = self.nv.minutes("005930", self.day, "0900", hhmm)
+                if bars and bars[-1]["t"] >= hhmm:
+                    return True
+            except Exception:
+                pass
+            _time.sleep(1)
+        log.warning("%s 분봉이 %ss 안에 안 들어옴 — 있는 봉으로 계산", hhmm, max_sec)
+        return False
 
     # ── 2) 실시간 추적 (현재가 3초 간격) ──
     def _bars(self, code: str) -> list[dict]:
         """네이버 1분봉을 tracker.update 형식으로 변환."""
-        return [{"cntr_tm": f"{self.day}{b['t']}00", "high_pric": b["h"], "low_pric": b["l"], "cur_prc": b["c"]}
+        return [{"cntr_tm": f"{self.day}{b['t']}00", "open_pric": b["o"], "high_pric": b["h"], "low_pric": b["l"],
+                 "cur_prc": b["c"]}
                 for b in self.nv.minutes(code, self.day, "0900", "1530")]
 
     def track(self, pos: Position, until: datetime) -> Position:
@@ -246,6 +263,53 @@ class Live:
         except Exception as e:
             log.warning("분봉 저장 실패: %s", e)
 
+    # ── 비교 기록(그림자): 실제 매매는 아니고 '이렇게 했다면'을 매일 같이 기록 ──
+    def shadow_plans(self, pos: Position, ts: str) -> dict:
+        """09:05 판단 시점에 다른 방식이었다면 고른 종목과 계획을 저장. 추가 요청 없음."""
+        cfg, plans = self.cfg, {}
+        other = "early" if cfg.rank_mode == "total" else "total"
+        try:
+            alt, _ = choose(self.last_snaps, cfg.min_price, cfg.min_mcap_eok * 1e8, rank=other)
+            if alt:
+                e, sp, tg, _ = plan(to_candidate(alt, 0), cfg)
+                plans[other] = dict(code=alt.code, name=alt.name, entry=e, stop=sp, target=tg, ts=ts)
+        except Exception as e:
+            log.warning("비교 기록 준비 실패: %s", e)
+        plans["exit" + cfg.shadow_exit_time] = dict(code=pos.code, name=pos.name, entry=pos.entry, stop=pos.stop,
+                                                     target=pos.target, ts=ts)
+        return plans
+
+    def shadow_results(self) -> list[tuple[str, Position]]:
+        """장 마감 후 1분봉으로 비교 기록을 계산해 DB에 저장."""
+        cfg, out, bars_cache = self.cfg, [], {}
+        for variant, p in (self.state.get("shadow") or {}).items():
+            try:
+                if p["code"] not in bars_cache:
+                    bars_cache[p["code"]] = self._bars(p["code"])
+                sp = Position(p["code"], p["name"], p["entry"], p["stop"], p["target"], p["ts"])
+                end = variant[4:] if variant.startswith("exit") else cfg.force_exit_time.strftime("%H%M")
+                replay(sp, bars_cache[p["code"]], end)
+                self.store.add_shadow(self.day, variant, sp, cfg.cost_pct)
+                out.append((variant, sp))
+            except Exception as e:
+                log.warning("비교 기록 계산 실패 %s: %s", variant, e)
+        return out
+
+    def archive_full(self):
+        """후보 상위 종목의 하루 전체 1분봉 저장 (청산 규칙 검증용). 워크플로가 비공개 저장소로 옮긴다."""
+        codes = self.state.get("top_codes") or []
+        if not codes:
+            return
+        try:
+            from concurrent.futures import ThreadPoolExecutor
+            with ThreadPoolExecutor(4) as ex:
+                data = dict(ex.map(lambda c: (c, self.nv.minutes(c, self.day, "0900", "1530")), codes))
+            (DATA / "minutes").mkdir(exist_ok=True)
+            with gzip.open(DATA / "minutes" / f"{self.day}_full.json.gz", "wt", encoding="utf-8") as f:
+                json.dump({"bars": data}, f, ensure_ascii=False)
+        except Exception as e:
+            log.warning("전체 분봉 저장 실패: %s", e)
+
     # ── 아침 작업 ──
     def morning(self):
         cfg, st = self.cfg, self.state
@@ -253,6 +317,10 @@ class Live:
             return log.info("주말")
         if st.get("morning_done"):
             return log.info("오늘 아침 작업은 이미 실행됨 (중복 트리거)")
+        if now() > at(cfg.latest_start):
+            # 11-27: 예비 예약 실행이 정상 실행이 끝나기를 기다렸다가 11:40에 다시 돌아 중복 발송될 뻔함.
+            # 정해진 시각보다 늦게 시작한 아침 작업은 중복(또는 너무 늦은 실행)으로 보고 아무것도 하지 않는다.
+            return log.info("아침 작업 시작이 %s 이후라 종료 (중복 또는 지연 실행)", cfg.latest_start)
         st["morning_started"] = now().isoformat()
         save_state(st)
 
@@ -280,7 +348,9 @@ class Live:
         open_dt = now().replace(second=0, microsecond=0)
         # 개장 5분째(09:05)에 판단: 09:01~09:04 완성봉 거래대금 기준. 늦어질수록 성과가 떨어지므로 바로 확정한다.
         wait_until(open_dt + timedelta(minutes=cfg.pick_after_min, seconds=1))
+        self.wait_bar((open_dt + timedelta(minutes=cfg.pick_after_min - 1)).strftime("%H%M"))
         best, tier, n = None, "", 0
+        self.last_snaps = []
         for _ in range(6):                      # 데이터 오류 시 최대 약 30초 재시도
             try:
                 best, tier, n, rank = self.pick_v2()
@@ -303,8 +373,11 @@ class Live:
         self.tg.send(M.signal_v2(best, chosen, entry, stop, target, stop_pct, tier, n, ts, cfg,
                                  best.code in {w.code for w in watches}))
         chosen.score = 1.0
-        reasons = f"tier={tier}, early_value={best.value_early/1e8:.1f}억"
-        st.update(pos=pos.__dict__, score=chosen.score, reasons=reasons, morning_done=True)
+        reasons = (f"tier={tier}, rank={cfg.rank_mode}, value_bars={best.value_bars/1e8:.1f}억, "
+                   f"early_value={best.value_early/1e8:.1f}억")
+        st.update(pos=pos.__dict__, score=chosen.score, reasons=reasons, morning_done=True,
+                  shadow=self.shadow_plans(pos, ts), pick_tier=tier,
+                  top_codes=[x.code for x in sorted(self.last_snaps, key=lambda x: -x.value_bars)][:cfg.full_archive_n])
         save_state(st)
 
         archived = False
@@ -351,11 +424,14 @@ class Live:
             except Exception as e:
                 log.warning("관심종목 결과 실패 %s", e)
         t = now()
-        if self.store.day_counts().get("holiday") and not st.get("pos"):
+        if self.store.day_status(self.day) == "holiday" and not st.get("pos"):
             return
+        today_shadow = self.shadow_results()
+        self.archive_full()
         self.tg.send(M.report(t, summarize(self.store, cfg.notional), summarize(self.store, cfg.notional, t.strftime("%Y%m")),
                               st.get("today_line", "-"), self.store.recent_days(5), self.store.watches(self.day),
-                              watch_summary(self.store), cfg))
+                              watch_summary(self.store), cfg,
+                              shadow=M.ShadowView(today_shadow, self.store, cfg)))
         st["report_sent"] = True
         save_state(st)
 

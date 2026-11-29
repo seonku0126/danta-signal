@@ -56,7 +56,10 @@ def signal(c: Candidate, entry: int, stop: int, target: int, stop_pct: float, tm
 def signal_v2(s, c: Candidate, entry: int, stop: int, target: int, stop_pct: float, tier: str, n: int,
               tm: str, cfg, from_watch: bool = False) -> str:
     rr = cfg.reward_risk
-    why = [f"09:01~09:04 거래대금 {s.value_early / 1e8:,.1f}억 · 후보 {n}개 중 1위",
+    first = (f"09:00~09:04 거래대금 {s.value_bars / 1e8:,.1f}억 · 후보 {n}개 중 1위"
+             if getattr(cfg, "rank_mode", "total") == "total" else
+             f"09:01~09:04 거래대금 {s.value_early / 1e8:,.1f}억 · 후보 {n}개 중 1위")
+    why = [first,
            f"오늘 누적 거래대금 {s.value_total / 1e8:,.0f}억",
            f"VWAP {_won(s.vwap)}원 · 시가 {_won(s.open)}원"
            + (" 위" if s.price >= s.vwap and s.price >= s.open else "")]
@@ -139,8 +142,45 @@ def _block(title: str, s: Summary, cfg) -> str:
             f"누적 {_signed(s.pnl_won / 10000, 1)}만원 · 최대낙폭 -{s.mdd_won / 10000:,.1f}만원")
 
 
+SHADOW_LABEL = {"early": "기존 순위 방식(첫 1분 제외)", "total": "새 순위 방식(첫 1분 포함)"}
+
+
+class ShadowView:
+    """마감 리포트의 '비교 기록' 칸: 오늘 결과 + 변형별 누적. 실제 매매가 아님."""
+    def __init__(self, today, store, cfg):
+        self.today = today                       # [(variant, Position)]
+        self.cfg = cfg
+        self.rows = store.shadows()
+        self.main = {t["day"]: t["net_pct"] for t in store.trades()}
+
+    @staticmethod
+    def label(v: str) -> str:
+        if v.startswith("exit"):
+            return f"{v[4:6]}:{v[6:]}에 무조건 팔았다면"
+        return SHADOW_LABEL.get(v, v)
+
+    def lines(self) -> list[str]:
+        if not self.rows:
+            return []
+        out = ["\n<b>비교 기록</b> (실제 매매 아님, 더 나은 방식 검증용)"]
+        for v, p in self.today:
+            out.append(f"· 오늘 {self.label(v)}: {escape(p.name)} {_signed(p.pct(p.exit_price) - self.cfg.cost_pct)}% "
+                       f"({p.exit_reason})")
+        by = {}
+        for r in self.rows:
+            by.setdefault(r["variant"], []).append(r)
+        for v, rs in by.items():
+            days = [r["day"] for r in rs]
+            mine = sum(r["net_pct"] for r in rs)
+            base = sum(self.main.get(d, 0) for d in days)
+            wins = sum(1 for r in rs if r["net_pct"] > 0)
+            out.append(f"· 누적 {self.label(v)}: {len(rs)}회 {wins}승 합계 {_signed(mine, 1)}% "
+                       f"(같은 날 실제 {_signed(base, 1)}%)")
+        return out
+
+
 def report(now: datetime, s_all: Summary, s_month: Summary, today_line: str, recent: list,
-           watch_today: list, wsum: dict, cfg) -> str:
+           watch_today: list, wsum: dict, cfg, shadow: "ShadowView | None" = None) -> str:
     parts = [f"📊 <b>마감 리포트</b> {now:%m/%d} ({WD[now.weekday()]})", LINE, f"<b>오늘</b> {escape(today_line)}"]
 
     if watch_today:
@@ -170,5 +210,7 @@ def report(now: datetime, s_all: Summary, s_month: Summary, today_line: str, rec
         parts.append(f"\n<b>장전 관심종목 누적</b> {wsum['n']}건 · 종가 상승 {wsum['up']}건 "
                      f"({wsum['up'] / wsum['n'] * 100:.0f}%) · 평균 {_signed(wsum['avg'])}% · "
                      f"장중 +3% 터치 {wsum['hit3'] / wsum['n'] * 100:.0f}%")
+    if shadow:
+        parts += shadow.lines()
     parts.append(f"\n<i>1회 {cfg.notional // 10000:,}만원 고정 · 비용 {cfg.cost_pct}% 차감 · 손실 포함 전체 기록 · 실제 체결 아님</i>")
     return "\n".join(parts)
