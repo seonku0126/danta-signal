@@ -74,9 +74,9 @@ def update(pos: Position, bars: list[dict], milestones=()) -> list[tuple[str, di
     return events
 
 
-def force_exit(pos: Position, price: float, tm: str):
+def force_exit(pos: Position, price: float, tm: str, reason: str = "장마감 청산"):
     if not pos.closed:
-        _close(pos, price, "장마감 청산", tm)
+        _close(pos, price, reason, tm)
 
 
 def _close(pos: Position, price: float, reason: str, tm: str):

@@ -199,7 +199,8 @@ class Live:
         snaps = [x for x in self.nv.pmap(one, pre) if x]
         self.last_snaps = snaps
         mode = self.cfg.rank_mode
-        best, tier = choose(snaps, self.cfg.min_price, self.cfg.min_mcap_eok * 1e8, rank=mode)
+        best, tier = choose(snaps, self.cfg.min_price, self.cfg.min_mcap_eok * 1e8, rank=mode,
+                            max_mcap=self.cfg.max_mcap)
         rank = 1 + sorted(snaps, key=lambda x: -rank_value(x, mode)).index(best) if best else 0
         return best, tier, len(snaps), rank
 
@@ -265,18 +266,30 @@ class Live:
 
     # ── 비교 기록(그림자): 실제 매매는 아니고 '이렇게 했다면'을 매일 같이 기록 ──
     def shadow_plans(self, pos: Position, ts: str) -> dict:
-        """09:05 판단 시점에 다른 방식이었다면 고른 종목과 계획을 저장. 추가 요청 없음."""
+        """09:05 판단 시점에 다른 방식이었다면 고른 종목과 계획을 저장. 추가 요청 없음.
+
+        각 계획의 end = 청산 시각(HHMM). 12-01~ 주 규칙(30조↑ 제외 + 10:30 청산)과 비교하는 변형:
+        - v2: 11-30까지 쓰던 규칙(첫 1분 포함 순위, 대형주 포함, 15:20까지 보유)
+        - early: 11-26~27 규칙(첫 1분 제외 순위, 대형주 포함, 15:20까지 보유)
+        - hold1520: 같은 종목을 15:20까지 들고 있었다면 (청산 규칙만 비교)
+        """
         cfg, plans = self.cfg, {}
-        other = "early" if cfg.rank_mode == "total" else "total"
-        try:
-            alt, _ = choose(self.last_snaps, cfg.min_price, cfg.min_mcap_eok * 1e8, rank=other)
-            if alt:
-                e, sp, tg, _ = plan(to_candidate(alt, 0), cfg)
-                plans[other] = dict(code=alt.code, name=alt.name, entry=e, stop=sp, target=tg, ts=ts)
-        except Exception as e:
-            log.warning("비교 기록 준비 실패: %s", e)
-        plans["exit" + cfg.shadow_exit_time] = dict(code=pos.code, name=pos.name, entry=pos.entry, stop=pos.stop,
-                                                     target=pos.target, ts=ts)
+        close = cfg.force_exit_time.strftime("%H%M")
+        for name, rank in (("v2", "total"), ("early", "early")):
+            if name == "v2" and not (cfg.max_mcap or cfg.time_exit):
+                continue                                  # 주 규칙이 곧 v2면 생략
+            try:
+                alt, _ = choose(self.last_snaps, cfg.min_price, cfg.min_mcap_eok * 1e8, rank=rank)
+                if alt:
+                    e, sp, tg, _ = plan(to_candidate(alt, 0), cfg)
+                    plans[name] = dict(code=alt.code, name=alt.name, entry=e, stop=sp, target=tg, ts=ts, end=close)
+            except Exception as e:
+                log.warning("비교 기록 준비 실패 %s: %s", name, e)
+        same = dict(code=pos.code, name=pos.name, entry=pos.entry, stop=pos.stop, target=pos.target, ts=ts)
+        if cfg.time_exit:
+            plans["hold1520"] = dict(same, end=close)
+        else:
+            plans["exit" + cfg.shadow_exit_time] = dict(same, end=cfg.shadow_exit_time)
         return plans
 
     def shadow_results(self) -> list[tuple[str, Position]]:
@@ -287,7 +300,8 @@ class Live:
                 if p["code"] not in bars_cache:
                     bars_cache[p["code"]] = self._bars(p["code"])
                 sp = Position(p["code"], p["name"], p["entry"], p["stop"], p["target"], p["ts"])
-                end = variant[4:] if variant.startswith("exit") else cfg.force_exit_time.strftime("%H%M")
+                end = p.get("end") or (variant[4:] if variant.startswith("exit")
+                                       else cfg.force_exit_time.strftime("%H%M"))
                 replay(sp, bars_cache[p["code"]], end)
                 self.store.add_shadow(self.day, variant, sp, cfg.cost_pct)
                 out.append((variant, sp))
@@ -385,7 +399,9 @@ class Live:
         if not pos.closed:
             self.archive_minutes()
             archived = True
-            pos = self.track(pos, at(cfg.morning_cutoff))
+            pos = self.track(pos, at(self.morning_end()))
+        if not pos.closed and cfg.time_exit_t and now() >= at(cfg.time_exit_t):
+            self.time_exit(pos)
         if pos.closed:
             self.finish(pos, chosen.score, reasons)
         else:
@@ -393,6 +409,22 @@ class Live:
         if not archived:
             wait_until(at(time(9, 16)))
             self.archive_minutes()
+
+    def morning_end(self) -> time:
+        t = self.cfg.time_exit_t
+        return min(t, self.cfg.morning_cutoff) if t else self.cfg.morning_cutoff
+
+    def time_exit(self, pos: Position):
+        """시간 청산(12-01~ 10:30): 그 시각 1분봉 시가로 청산. 직전 완성봉까지 손절·목표를 먼저 판정."""
+        hhmm = self.cfg.time_exit.replace(":", "")
+        wait_until(at(self.cfg.time_exit_t) + timedelta(seconds=self.cfg.track_bar_delay_sec))  # 10:30 봉이 생긴 뒤
+        bars = self._bars(pos.code)
+        update(pos, bars)
+        if pos.closed:
+            return
+        at_bar = [b for b in bars if str(b["cntr_tm"])[8:12] >= hhmm]
+        px = (at_bar[0]["open_pric"] if at_bar else 0) or pos.last_price
+        force_exit(pos, px, now().strftime("%Y%m%d%H%M%S"), f"{self.cfg.time_exit} 시간 청산")
 
     # ── 오후 작업 ──
     def afternoon(self):

@@ -78,7 +78,11 @@ class Config:
     track_bar_delay_sec: int = 5     # 진입 후 1분에 한 번, 매 분 시작 5초 뒤 1분봉 확인
     rank_mode: str = field(default_factory=lambda: _env("RANK_MODE", "total"))   # total(기본) / early(기존 방식)
     latest_start: time = field(default_factory=lambda: _t(_env("LATEST_START", "09:06")))  # 이보다 늦게 시작한 아침 작업은 중복으로 보고 종료
-    shadow_exit_time: str = "1030"   # 비교 기록: 이 시각에 무조건 팔았다면
+    # 2026-12-01~ 주 규칙(11-30 백테스트, 사용자 승인): 시총 30조 이상 제외 + 10:30 시간 청산.
+    # 이전 규칙(제한 없음·15:20까지 보유)은 MAX_MCAP_JO=0, TIME_EXIT= (빈 값)으로 되돌릴 수 있고 비교 기록으로 매일 추적.
+    max_mcap_jo: float = field(default_factory=lambda: float(_env("MAX_MCAP_JO", "30") or 0))
+    time_exit: str = field(default_factory=lambda: _env("TIME_EXIT", "10:30"))      # "" 이면 15:20까지 보유
+    shadow_exit_time: str = "1030"   # 비교 기록: 이 시각에 무조건 팔았다면 (time_exit가 없을 때만 사용)
     full_archive_n: int = 40         # 장 마감 후 하루 전체 1분봉을 저장할 후보 수
     morning_cutoff: time = field(default_factory=lambda: _t(_env("MORNING_CUTOFF", "14:20")))
 
@@ -90,6 +94,14 @@ class Config:
     db_path: str = field(
         default_factory=lambda: _env("DB_PATH", str(Path(__file__).resolve().parent.parent / "danta.db"))
     )
+
+    @property
+    def max_mcap(self) -> float:
+        return self.max_mcap_jo * 1e12
+
+    @property
+    def time_exit_t(self) -> time | None:
+        return _t(self.time_exit) if self.time_exit else None
 
     @property
     def kiwoom_base(self) -> str:

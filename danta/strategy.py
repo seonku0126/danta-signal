@@ -59,18 +59,27 @@ def rank_value(s: Snap, rank: str = "total") -> float:
     return s.value_early if rank == "early" else s.value_bars
 
 
-def choose(snaps: list[Snap], min_price=1000, min_mcap=5e10, rank: str = "total") -> tuple[Snap | None, str]:
-    """(선택 종목, 적용된 단계). 단계: 정규 → 완화1 → 완화2. rank: "total"(기본) 또는 "early"(기존 방식)."""
+def choose(snaps: list[Snap], min_price=1000, min_mcap=5e10, rank: str = "total",
+           max_mcap: float = 0) -> tuple[Snap | None, str]:
+    """(선택 종목, 적용된 단계). 단계: 정규 → 완화1 → 완화2. rank: "total"(기본) 또는 "early"(기존 방식).
+
+    max_mcap(원, 0이면 제한 없음, 2026-12-01~ 기본 30조): 초대형주 제외. 백테스트(scripts/early_bigcap.py)와
+    같게, 정규 조건에 제외 후 남는 종목이 없으면 제외 없이 정규 → 그다음 완화 단계(제외 적용) 순서로 고른다.
+    """
     base = [s for s in snaps if s.price >= min_price and s.mcap >= min_mcap]
+    small = [s for s in base if not max_mcap or s.mcap < max_mcap]
     tiers = [
         ("정규", lambda s: 2 <= s.flu <= 15 and s.price >= s.vwap and s.price >= s.open),
         ("완화1(상승률·VWAP)", lambda s: 0 < s.flu <= 20 and s.price >= s.vwap),
         ("완화2(상승 종목 중 대금 1위)", lambda s: s.flu > 0),
     ]
-    for name, ok in tiers:
-        pool = [s for s in base if ok(s)]
+    key = lambda s: (rank_value(s, rank), s.value_total)
+    for i, (name, ok) in enumerate(tiers):
+        pool = [s for s in small if ok(s)]
+        if not pool and i == 0 and max_mcap:
+            pool = [s for s in base if ok(s)]        # 제외 후 비면 제외 없이 정규
         if pool:
-            return max(pool, key=lambda s: (rank_value(s, rank), s.value_total)), name
+            return max(pool, key=key), name
     pool = base or snaps
     if pool:
         return max(pool, key=lambda s: s.value_total), "완화3(대금 1위)"

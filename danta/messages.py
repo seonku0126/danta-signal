@@ -59,6 +59,8 @@ def signal_v2(s, c: Candidate, entry: int, stop: int, target: int, stop_pct: flo
     first = (f"09:00~09:04 거래대금 {s.value_bars / 1e8:,.1f}억 · 후보 {n}개 중 1위"
              if getattr(cfg, "rank_mode", "total") == "total" else
              f"09:01~09:04 거래대금 {s.value_early / 1e8:,.1f}억 · 후보 {n}개 중 1위")
+    if getattr(cfg, "max_mcap_jo", 0):
+        first += f" (시총 {cfg.max_mcap_jo:g}조 이상 제외)"
     why = [first,
            f"오늘 누적 거래대금 {s.value_total / 1e8:,.0f}억",
            f"VWAP {_won(s.vwap)}원 · 시가 {_won(s.open)}원"
@@ -72,7 +74,7 @@ def signal_v2(s, c: Candidate, entry: int, stop: int, target: int, stop_pct: flo
             f"손절가 : {_won(stop)}원 (-{stop_pct:.1f}%)\n"
             f"목표가 : {_won(target)}원 (+{stop_pct * rr:.1f}%)\n{LINE}\n"
             "<b>근거</b>\n" + "\n".join(f"· {w}" for w in why) + note +
-            "\n\n손절가 이탈 시 즉시 종료, 15:20 남아 있으면 청산 기준으로 기록합니다.")
+            f"\n\n손절가 이탈 시 즉시 종료, {getattr(cfg, 'time_exit', '') or '15:20'} 남아 있으면 청산 기준으로 기록합니다.")
 
 
 def no_signal(rejected: list[Candidate], cfg) -> str:
@@ -142,7 +144,10 @@ def _block(title: str, s: Summary, cfg) -> str:
             f"누적 {_signed(s.pnl_won / 10000, 1)}만원 · 최대낙폭 -{s.mdd_won / 10000:,.1f}만원")
 
 
-SHADOW_LABEL = {"early": "기존 순위 방식(첫 1분 제외)", "total": "새 순위 방식(첫 1분 포함)"}
+SHADOW_LABEL = {"early": "11-27 규칙(첫 1분 제외 순위·대형주 포함·15:20 보유)",
+                "total": "새 순위 방식(첫 1분 포함)",
+                "v2": "11-30 규칙(대형주 포함·15:20 보유)",
+                "hold1520": "같은 종목 15:20까지 보유했다면"}
 
 
 class ShadowView:
