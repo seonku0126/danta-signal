@@ -147,7 +147,8 @@ def _block(title: str, s: Summary, cfg) -> str:
 SHADOW_LABEL = {"early": "11-27 규칙(첫 1분 제외 순위·대형주 포함·15:20 보유)",
                 "total": "새 순위 방식(첫 1분 포함)",
                 "v2": "11-30 규칙(대형주 포함·15:20 보유)",
-                "hold1520": "같은 종목 15:20까지 보유했다면"}
+                "hold1520": "같은 종목 15:20까지 보유했다면",
+                "top3open": "대금 상위3 중 시가 대비 덜 오른 종목"}
 
 
 class ShadowView:

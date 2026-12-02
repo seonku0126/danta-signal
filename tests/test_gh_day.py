@@ -133,7 +133,7 @@ def test_new_rule_excludes_bigcap_and_exits_1030(tmp_path, monkeypatch):
     live2.afternoon()
     rep = live2.tg.sent[-1]
     assert "비교 기록" in rep and "11-30 규칙" in rep and "15:20까지 보유했다면" in rep
-    assert {r["variant"] for r in live2.store.shadows()} == {"v2", "early", "hold1520"}
+    assert {r["variant"] for r in live2.store.shadows()} == {"v2", "early", "hold1520", "top3open"}
 
 
 def test_old_rule_still_available(tmp_path, monkeypatch):

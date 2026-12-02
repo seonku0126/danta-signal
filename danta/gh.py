@@ -60,6 +60,15 @@ def save_state(s: dict):
     STATE.write_text(json.dumps(s, ensure_ascii=False, indent=1))
 
 
+def top3_least_extended(snaps, cfg):
+    """정규 조건(+2~15%, VWAP·시가 위)·시총 상한 미만 후보 중 거래대금 상위 3개에서 시가 대비 상승폭이 가장 작은 종목."""
+    pool = [s for s in snaps if s.price >= cfg.min_price and s.mcap >= cfg.min_mcap_eok * 1e8
+            and (not cfg.max_mcap or s.mcap < cfg.max_mcap)
+            and 2 <= s.flu <= 15 and s.price >= s.vwap and s.price >= s.open]
+    top = sorted(pool, key=lambda s: -rank_value(s, cfg.rank_mode))[:3]
+    return min(top, key=lambda s: s.price / s.open if s.open else 9) if top else None
+
+
 class Live:
     def __init__(self, cfg: Config):
         self.cfg = cfg
@@ -285,6 +294,15 @@ class Live:
                     plans[name] = dict(code=alt.code, name=alt.name, entry=e, stop=sp, target=tg, ts=ts, end=close)
             except Exception as e:
                 log.warning("비교 기록 준비 실패 %s: %s", name, e)
+        # 12-02 추가 후보: 정규 조건·30조 미만 중 거래대금 상위 3개에서 시가 대비 덜 오른 종목 (scripts/select_features.py 분석)
+        try:
+            alt = top3_least_extended(self.last_snaps, cfg)
+            if alt:
+                e, sp, tg, _ = plan(to_candidate(alt, 0), cfg)
+                end = cfg.time_exit.replace(":", "") if cfg.time_exit else close
+                plans["top3open"] = dict(code=alt.code, name=alt.name, entry=e, stop=sp, target=tg, ts=ts, end=end)
+        except Exception as e:
+            log.warning("비교 기록 준비 실패 top3open: %s", e)
         same = dict(code=pos.code, name=pos.name, entry=pos.entry, stop=pos.stop, target=pos.target, ts=ts)
         if cfg.time_exit:
             plans["hold1520"] = dict(same, end=close)
